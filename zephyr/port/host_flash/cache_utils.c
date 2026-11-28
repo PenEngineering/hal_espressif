@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#include "esp_cpu.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -86,6 +87,12 @@ void IRAM_ATTR spi_flash_disable_interrupts_caches_and_other_cpu(void)
 #else
 	int cpu_id = PRO_CPU_NUM;
 #endif
+#ifdef CONFIG_SMP
+	/* The cache is shared: suspending it while the other CPU runs lets that
+	 * CPU fetch garbage from flash/PSRAM. Stall it first, as ESP-IDF does.
+	 * irq_lock() above holds the SMP global lock. */
+	esp_cpu_stall((cpu_id == PRO_CPU_NUM) ? APP_CPU_NUM : PRO_CPU_NUM);
+#endif
 	spi_flash_disable_cache(cpu_id, &s_flash_op_cache_state[cpu_id]);
 
 #ifdef CONFIG_SMP
@@ -107,6 +114,9 @@ void IRAM_ATTR spi_flash_enable_interrupts_caches_and_other_cpu(void)
 #if defined(CONFIG_SMP) && SOC_IDCACHE_PER_CORE
 	int other_cpu = (cpu_id == PRO_CPU_NUM) ? APP_CPU_NUM : PRO_CPU_NUM;
 	spi_flash_restore_cache(other_cpu, s_flash_op_cache_state[other_cpu]);
+#endif
+#ifdef CONFIG_SMP
+	esp_cpu_unstall((cpu_id == PRO_CPU_NUM) ? APP_CPU_NUM : PRO_CPU_NUM);
 #endif
 
 	esp_intr_noniram_enable();
