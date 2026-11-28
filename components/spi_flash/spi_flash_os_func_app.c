@@ -28,6 +28,21 @@ static const char TAG[] = "spi_flash";
 #if SPI_FLASH_CACHE_NO_DISABLE
 K_MUTEX_DEFINE(s_spi1_flash_mutex);
 static unsigned int s_spi1_key;
+
+#if defined(CONFIG_SMP)
+#include "esp_cpu.h"
+/* Code executing in place from flash (XIP) breaks the NO_DISABLE premise
+ * that nothing fetches from flash at runtime: a cache fill during an
+ * erase/program reads 0xFF. While the application reports XIP code mapped,
+ * lock this CPU's interrupts and stall the other CPU for the operation. */
+__attribute__((weak)) bool esp_flash_xip_active(void)
+{
+    return false;
+}
+
+static unsigned int s_xip_key;
+static int s_xip_stalled_cpu = -1;
+#endif
 #endif  //  #if SPI_FLASH_CACHE_NO_DISABLE
 
 /*
@@ -88,6 +103,13 @@ static IRAM_ATTR esp_err_t spi1_start(void *arg)
         s_spi1_key = irq_lock();
     } else {
         k_mutex_lock(&s_spi1_flash_mutex, K_FOREVER);
+#if defined(CONFIG_SMP)
+        if (esp_flash_xip_active()) {
+            s_xip_key = irq_lock();
+            s_xip_stalled_cpu = esp_cpu_get_core_id() ? 0 : 1;
+            esp_cpu_stall(s_xip_stalled_cpu);
+        }
+#endif
     }
 #else
     //directly disable the cache and interrupts when lock is not used
@@ -108,6 +130,13 @@ static IRAM_ATTR esp_err_t spi1_end(void *arg)
     if (k_is_pre_kernel()) {
         irq_unlock(s_spi1_key);
     } else {
+#if defined(CONFIG_SMP)
+        if (s_xip_stalled_cpu >= 0) {
+            esp_cpu_unstall(s_xip_stalled_cpu);
+            s_xip_stalled_cpu = -1;
+            irq_unlock(s_xip_key);
+        }
+#endif
         k_mutex_unlock(&s_spi1_flash_mutex);
     }
 #else
